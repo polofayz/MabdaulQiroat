@@ -1,0 +1,25 @@
+# Watchman state (содержит unix socket который нельзя копировать)
+.local/
+.watchman-cookie-*
+
+# Node modules — EAS их сам поставит
+node_modules/
+
+# Кэш и сборки
+.expo/
+.expo-shared/
+dist/
+web-build/
+build/
+
+# Платформа-специфичные
+android/
+ios/
+
+# OS
+.DS_Store
+*.log
+
+# IDE
+.vscode/
+.idea/

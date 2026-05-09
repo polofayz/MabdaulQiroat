@@ -1,0 +1,39 @@
+{
+  "expo": {
+    "name": "Mabdaul Qiroat",
+    "slug": "mabdaul-qiroat",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "splash": {
+      "image": "./assets/splash.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0e7c5a"
+    },
+    "assetBundlePatterns": [
+      "**/*"
+    ],
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "uz.arabic.mabdaulqiroat"
+    },
+    "android": {
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/adaptive-icon.png",
+        "backgroundColor": "#0e7c5a"
+      },
+      "package": "uz.arabic.mabdaulqiroat"
+    },
+    "web": {
+      "favicon": "./assets/favicon.png",
+      "bundler": "metro"
+    },
+    "owner": "qochqoriddin",
+    "extra": {
+      "eas": {
+        "projectId": "b904d270-6729-4687-959e-9c69905cf508"
+      }
+    }
+  }
+}
