@@ -16,19 +16,34 @@
     ],
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "uz.arabic.mabdaulqiroat"
+      "bundleIdentifier": "uz.arabic.mabdaulqiroat",
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "Talaffuzni tekshirish uchun mikrofonga ruxsat kerak.",
+        "NSSpeechRecognitionUsageDescription": "Sizning arabcha talaffuzingizni tan olish uchun nutqni aniqlash ishlatiladi."
+      }
     },
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/adaptive-icon.png",
         "backgroundColor": "#0e7c5a"
       },
-      "package": "uz.arabic.mabdaulqiroat"
+      "package": "uz.arabic.mabdaulqiroat",
+      "permissions": [
+        "android.permission.RECORD_AUDIO"
+      ]
     },
     "web": {
       "favicon": "./assets/favicon.png",
       "bundler": "metro"
     },
+    "plugins": [
+      [
+        "expo-av",
+        {
+          "microphonePermission": "Talaffuzni tekshirish uchun mikrofonga ruxsat kerak."
+        }
+      ]
+    ],
     "owner": "qochqoriddin",
     "extra": {
       "eas": {
