@@ -70,30 +70,45 @@ export const uz = {
 
   flashcards: {
     title: 'Kartochkalar',
-    knewIt: 'Bilaman',
-    didntKnow: 'Bilmayman',
-    flip: 'Aylantirish',
     progress: 'Karta',
     of: 'dan',
-    finished: 'Tabriklaymiz!',
-    finishedDesc: 'Barcha kartochkalarni ko\'rib chiqdingiz',
     restart: 'Qaytadan',
     backToLessons: 'Darslarga',
-    showAnswer: 'Javobni ko\'rsatish',
-    stage1: 'Ko\'rib eshitish',
-    stage2: 'Tarjimani tekshirish',
-    stage3: 'Talaffuzni tekshirish',
+    next: 'Keyingi',
+    skip: 'O\'tkazib yuborish',
+
+    // Phase: LEARN
+    phaseLearn: 'O\'rganish',
+    learnHint: 'So\'zlarni ko\'rib eshiting',
+
+    // Phase: GOOD JOB intro
+    goodJob: 'Tabriklaymiz!',
+    youLearned: 'ta so\'zni o\'rgandingiz',
+    ready: 'Tekshirishga tayyormisiz?',
+    startCheck: 'Tekshirishni boshlash',
+    learnAgain: 'Yana o\'rganish',
+
+    // Phase: BUILD (assemble word from letters)
+    phaseBuild: 'So\'zni yig\'ing',
+    buildHint: 'Harflarni tartib bilan bosing',
+
+    // Phase: PRONOUNCE
+    phasePronounce: 'Talaffuz qiling',
+    pronounceHint: 'Mikrofon tugmasini bosib turib so\'zni ayting',
     holdToSpeak: 'Gapirish uchun bosib turing',
     listening: 'Tinglanmoqda...',
     youSaid: 'Siz aytdingiz',
-    pronounceWord: 'Bu so\'zni arab tilida ayting',
     tryAgain: 'Yana urinib ko\'ring',
-    pronunciationOk: 'Talaffuz to\'g\'ri!',
-    pronunciationWrong: 'Talaffuz noto\'g\'ri',
-    skipPronunciation: 'O\'tkazib yuborish',
+    correct: 'To\'g\'ri!',
+    wrong: 'Noto\'g\'ri',
     micPermissionDenied: 'Mikrofonga ruxsat berilmagan',
     micUnavailable: 'Nutqni aniqlash mavjud emas (dev-build kerak)',
-    next: 'Keyingi',
+
+    // Phase: DONE
+    excellent: 'Ajoyib!',
+    completed: 'Mashqni yakunladingiz',
+    buildAccuracy: 'To\'g\'ri yig\'ilgan',
+    pronounceAccuracy: 'To\'g\'ri aytilgan',
   },
 
   exercises: {

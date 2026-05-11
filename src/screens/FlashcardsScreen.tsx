@@ -1,10 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Animated, Easing, Pressable } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Animated, Pressable } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Haptics from 'expo-haptics';
 import { colors, spacing, radius } from '../theme/colors';
 import { uz } from '../locales/uz';
 import { allLessons } from '../data/lessons';
+import { Vocabulary, WordType } from '../data/types';
 import { ArabicText } from '../components/ArabicText';
 import { Button } from '../components/Button';
 import { ProgressBar } from '../components/ProgressBar';
@@ -19,39 +20,86 @@ import {
   pronunciationMatches,
 } from '../utils/voice';
 
-type Stage = 'listen' | 'translate' | 'pronounce';
+type Phase = 'learn' | 'goodjob' | 'build' | 'pronounce' | 'done';
+
+// ---- Arabic helpers ----
+const ARABIC_DIACRITICS = /[ً-ٰٟـ]/g;
+const ARABIC_POOL = 'ابتثجحخدذرزسشصضطظعغفقكلمنهوي'.split('');
+
+function stripDiacritics(s: string) {
+  return s.replace(ARABIC_DIACRITICS, '');
+}
+
+function getLetters(arabic: string): string[] {
+  return stripDiacritics(arabic).replace(/\s+/g, '').split('');
+}
+
+function shuffle<T>(arr: T[]): T[] {
+  const r = [...arr];
+  for (let i = r.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [r[i], r[j]] = [r[j], r[i]];
+  }
+  return r;
+}
+
+type Token = { id: number; ch: string };
+
+function buildPool(arabic: string, extras = 2): Token[] {
+  const letters = getLetters(arabic);
+  const used = new Set<string>(letters);
+  const distractors: string[] = [];
+  for (let i = 0; i < extras; i++) {
+    let candidate = '';
+    let attempts = 0;
+    do {
+      candidate = ARABIC_POOL[Math.floor(Math.random() * ARABIC_POOL.length)];
+      attempts++;
+    } while (used.has(candidate) && attempts < 20);
+    distractors.push(candidate);
+    used.add(candidate);
+  }
+  return shuffle([...letters, ...distractors]).map((ch, id) => ({ id, ch }));
+}
+
+function typeToEmoji(t: WordType | undefined): string {
+  switch (t) {
+    case 'noun': return '🏷️';
+    case 'verb': return '⚡';
+    case 'adjective': return '✨';
+    case 'adverb': return '⏱️';
+    case 'pronoun': return '👤';
+    case 'particle': return '🔗';
+    default: return '📖';
+  }
+}
+
+// ===========================================================================
 
 export function FlashcardsScreen({ navigation, route }: any) {
   const lessonId: number = route.params.lessonId;
   const lesson = allLessons.find((l) => l.id === lessonId);
   const markVocab = useProgressStore((s) => s.markVocabularyLearned);
 
-  const cards = useMemo(() => lesson?.vocabulary || [], [lessonId]);
-  const [index, setIndex] = useState(0);
-  const [stage, setStage] = useState<Stage>('listen');
-  const [flipped, setFlipped] = useState(false);
-  const [knewCount, setKnewCount] = useState(0);
-  const [finished, setFinished] = useState(false);
+  const cards: Vocabulary[] = useMemo(() => lesson?.vocabulary || [], [lessonId]);
 
-  // Pronunciation stage state
-  const [recording, setRecording] = useState(false);
-  const [recognised, setRecognised] = useState<string>('');
-  const [pronOk, setPronOk] = useState<boolean | null>(null);
-  const [voiceErr, setVoiceErr] = useState<string | null>(null);
-  const voiceAvailable = useRef(isVoiceAvailable()).current;
+  const [phase, setPhase] = useState<Phase>('learn');
+  // LEARN
+  const [learnIndex, setLearnIndex] = useState(0);
+  // BUILD
+  const [buildIndex, setBuildIndex] = useState(0);
+  const [buildCorrect, setBuildCorrect] = useState(0);
+  // PRONOUNCE
+  const [pronounceIndex, setPronounceIndex] = useState(0);
+  const [pronounceCorrect, setPronounceCorrect] = useState(0);
 
-  const flipAnim = useState(new Animated.Value(0))[0];
-  const micScale = useRef(new Animated.Value(1)).current;
-
-  // Speak the Arabic word immediately when card appears (on listen stage)
+  // Speak current learn card immediately
   useEffect(() => {
-    if (cards[index] && stage === 'listen') {
-      speakArabic(cards[index].arabic);
+    if (phase === 'learn' && cards[learnIndex]) {
+      speakArabic(cards[learnIndex].arabic);
     }
-    return () => {
-      stopSpeech();
-    };
-  }, [index, stage]);
+    return () => stopSpeech();
+  }, [phase, learnIndex]);
 
   // Cleanup voice on unmount
   useEffect(() => {
@@ -78,86 +126,320 @@ export function FlashcardsScreen({ navigation, route }: any) {
     );
   }
 
-  if (finished) {
-    return (
-      <SafeAreaView style={styles.safe}>
-        <View style={styles.finishedContainer}>
-          <Text style={styles.finishedEmoji}>🎉</Text>
-          <Text style={styles.finishedTitle}>{uz.flashcards.finished}</Text>
-          <Text style={styles.finishedDesc}>{uz.flashcards.finishedDesc}</Text>
-          <Text style={styles.finishedStats}>{knewCount} / {cards.length}</Text>
-          <Button
-            title={uz.flashcards.restart}
-            onPress={() => {
-              setIndex(0); setKnewCount(0); setFinished(false); setFlipped(false); setStage('listen');
-              resetPronunciation();
-            }}
-            style={{ marginTop: spacing.lg }}
-          />
-          <Button title={uz.flashcards.backToLessons} variant="outline" onPress={() => navigation.goBack()} style={{ marginTop: spacing.md }} />
-        </View>
-      </SafeAreaView>
-    );
+  // ----- progress + header -----
+  let progressValue = 0;
+  let progressText = '';
+  let phaseLabel = '';
+  switch (phase) {
+    case 'learn':
+      progressValue = (learnIndex + 1) / cards.length;
+      progressText = `${learnIndex + 1} / ${cards.length}`;
+      phaseLabel = uz.flashcards.phaseLearn;
+      break;
+    case 'goodjob':
+      progressValue = 1;
+      progressText = '';
+      phaseLabel = '';
+      break;
+    case 'build':
+      progressValue = (buildIndex + 1) / cards.length;
+      progressText = `${buildIndex + 1} / ${cards.length}`;
+      phaseLabel = uz.flashcards.phaseBuild;
+      break;
+    case 'pronounce':
+      progressValue = (pronounceIndex + 1) / cards.length;
+      progressText = `${pronounceIndex + 1} / ${cards.length}`;
+      phaseLabel = uz.flashcards.phasePronounce;
+      break;
+    case 'done':
+      progressValue = 1;
+      progressText = '';
+      phaseLabel = '';
+      break;
   }
 
-  const card = cards[index];
+  // ===== render =====
+  return (
+    <SafeAreaView style={styles.safe}>
+      <View style={styles.header}>
+        <TouchableOpacity onPress={() => navigation.goBack()}>
+          <Text style={styles.closeBtn}>✕</Text>
+        </TouchableOpacity>
+        <Text style={styles.phaseLabel}>{phaseLabel}</Text>
+        <Text style={styles.counter}>{progressText}</Text>
+      </View>
+      <View style={styles.progressWrap}>
+        <ProgressBar value={progressValue} />
+      </View>
 
-  const resetPronunciation = () => {
-    setRecognised('');
-    setPronOk(null);
-    setVoiceErr(null);
-    setRecording(false);
+      {phase === 'learn' && (
+        <LearnPhase
+          card={cards[learnIndex]}
+          index={learnIndex}
+          total={cards.length}
+          onPrev={() => setLearnIndex((i) => Math.max(0, i - 1))}
+          onNext={() => {
+            if (learnIndex < cards.length - 1) setLearnIndex(learnIndex + 1);
+            else setPhase('goodjob');
+          }}
+        />
+      )}
+
+      {phase === 'goodjob' && (
+        <GoodJobPhase
+          count={cards.length}
+          onStart={() => { setBuildIndex(0); setBuildCorrect(0); setPhase('build'); }}
+          onReLearn={() => { setLearnIndex(0); setPhase('learn'); }}
+        />
+      )}
+
+      {phase === 'build' && (
+        <BuildPhase
+          key={`build-${buildIndex}`}
+          card={cards[buildIndex]}
+          onCorrect={(firstTry) => {
+            if (firstTry) setBuildCorrect((c) => c + 1);
+            markVocab(lessonId, cards[buildIndex].id);
+            if (buildIndex < cards.length - 1) setBuildIndex(buildIndex + 1);
+            else { setPronounceIndex(0); setPronounceCorrect(0); setPhase('pronounce'); }
+          }}
+        />
+      )}
+
+      {phase === 'pronounce' && (
+        <PronouncePhase
+          key={`pron-${pronounceIndex}`}
+          card={cards[pronounceIndex]}
+          onCorrect={(firstTry) => {
+            if (firstTry) setPronounceCorrect((c) => c + 1);
+            if (pronounceIndex < cards.length - 1) setPronounceIndex(pronounceIndex + 1);
+            else setPhase('done');
+          }}
+          onSkip={() => {
+            if (pronounceIndex < cards.length - 1) setPronounceIndex(pronounceIndex + 1);
+            else setPhase('done');
+          }}
+        />
+      )}
+
+      {phase === 'done' && (
+        <DonePhase
+          total={cards.length}
+          buildCorrect={buildCorrect}
+          pronounceCorrect={pronounceCorrect}
+          onRestart={() => {
+            setLearnIndex(0); setBuildIndex(0); setPronounceIndex(0);
+            setBuildCorrect(0); setPronounceCorrect(0);
+            setPhase('learn');
+          }}
+          onBack={() => navigation.goBack()}
+        />
+      )}
+    </SafeAreaView>
+  );
+}
+
+// ===========================================================================
+// LEARN
+// ===========================================================================
+function LearnPhase({ card, index, total, onPrev, onNext }: {
+  card: Vocabulary; index: number; total: number; onPrev: () => void; onNext: () => void;
+}) {
+  return (
+    <View style={styles.body}>
+      <View style={styles.cardBig}>
+        <Text style={styles.emoji}>{typeToEmoji(card.type)}</Text>
+        <ArabicText text={card.arabic} size="xl" align="center" />
+        <Text style={styles.translit}>{card.transliteration}</Text>
+        <Text style={styles.translation}>{card.translation}</Text>
+        {card.arabicPlural ? <Text style={styles.extraInfo}>Ko'plik: {card.arabicPlural}</Text> : null}
+        <TouchableOpacity onPress={() => speakArabic(card.arabic)} style={styles.soundBtn}>
+          <Text style={{ fontSize: 26 }}>🔊</Text>
+        </TouchableOpacity>
+      </View>
+
+      <View style={styles.navRow}>
+        <TouchableOpacity
+          onPress={onPrev}
+          disabled={index === 0}
+          style={[styles.navBtn, index === 0 && styles.navBtnDisabled]}
+        >
+          <Text style={styles.navIcon}>←</Text>
+        </TouchableOpacity>
+        <Text style={styles.navHint}>{uz.flashcards.learnHint}</Text>
+        <TouchableOpacity onPress={onNext} style={styles.navBtn}>
+          <Text style={styles.navIcon}>→</Text>
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
+}
+
+// ===========================================================================
+// GOOD JOB
+// ===========================================================================
+function GoodJobPhase({ count, onStart, onReLearn }: {
+  count: number; onStart: () => void; onReLearn: () => void;
+}) {
+  return (
+    <View style={styles.centerBody}>
+      <Text style={styles.bigEmoji}>🎉</Text>
+      <Text style={styles.goodJob}>{uz.flashcards.goodJob}</Text>
+      <Text style={styles.goodJobDesc}>{count} {uz.flashcards.youLearned}</Text>
+      <Text style={styles.ready}>{uz.flashcards.ready}</Text>
+      <Button title={uz.flashcards.startCheck} onPress={onStart} style={{ marginTop: spacing.lg, alignSelf: 'stretch' }} />
+      <Button title={uz.flashcards.learnAgain} variant="outline" onPress={onReLearn} style={{ marginTop: spacing.md, alignSelf: 'stretch' }} />
+    </View>
+  );
+}
+
+// ===========================================================================
+// BUILD — собрать слово из перемешанных букв
+// ===========================================================================
+function BuildPhase({ card, onCorrect }: {
+  card: Vocabulary; onCorrect: (firstTry: boolean) => void;
+}) {
+  const target = useMemo(() => getLetters(card.arabic).join(''), [card.arabic]);
+  const slotCount = target.length;
+  const pool = useMemo(() => buildPool(card.arabic, 2), [card.arabic]);
+
+  const [slots, setSlots] = useState<(number | null)[]>(Array(slotCount).fill(null));
+  const [status, setStatus] = useState<'idle' | 'wrong' | 'correct'>('idle');
+  const [attempts, setAttempts] = useState(0);
+  const shakeAnim = useRef(new Animated.Value(0)).current;
+
+  // Speak target word once on mount
+  useEffect(() => { speakArabic(card.arabic); }, [card.arabic]);
+
+  const usedIds = new Set(slots.filter((x): x is number => x !== null));
+
+  const onTapLetter = (id: number) => {
+    if (status !== 'idle') return;
+    if (usedIds.has(id)) return;
+    const next = [...slots];
+    const empty = next.findIndex((s) => s === null);
+    if (empty < 0) return;
+    next[empty] = id;
+    setSlots(next);
+    Haptics.selectionAsync().catch(() => {});
+    if (next.every((s) => s !== null)) {
+      // check
+      const guessed = next.map((idx) => pool[idx!].ch).join('');
+      if (guessed === target) {
+        setStatus('correct');
+        playCorrect();
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+        setTimeout(() => onCorrect(attempts === 0), 1300);
+      } else {
+        setStatus('wrong');
+        setAttempts((a) => a + 1);
+        playWrong();
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+        Animated.sequence([
+          Animated.timing(shakeAnim, { toValue: 8, duration: 60, useNativeDriver: true }),
+          Animated.timing(shakeAnim, { toValue: -8, duration: 60, useNativeDriver: true }),
+          Animated.timing(shakeAnim, { toValue: 6, duration: 60, useNativeDriver: true }),
+          Animated.timing(shakeAnim, { toValue: 0, duration: 60, useNativeDriver: true }),
+        ]).start();
+        setTimeout(() => {
+          setSlots(Array(slotCount).fill(null));
+          setStatus('idle');
+        }, 800);
+      }
+    }
   };
 
-  const flip = () => {
-    Animated.timing(flipAnim, {
-      toValue: flipped ? 0 : 1,
-      duration: 300,
-      easing: Easing.inOut(Easing.ease),
-      useNativeDriver: true,
-    }).start();
-    setFlipped((f) => !f);
+  const onTapSlot = (slotIdx: number) => {
+    if (status !== 'idle') return;
+    if (slots[slotIdx] === null) return;
+    const next = [...slots];
+    next[slotIdx] = null;
+    setSlots(next);
     Haptics.selectionAsync().catch(() => {});
   };
 
-  const goToNextCard = (knew: boolean) => {
-    if (knew) {
-      setKnewCount((c) => c + 1);
-      markVocab(lessonId, card.id);
-    }
-    if (index < cards.length - 1) {
-      setIndex(index + 1);
-      setFlipped(false);
-      flipAnim.setValue(0);
-      setStage('listen');
-      resetPronunciation();
-    } else {
-      setFinished(true);
-    }
-  };
+  return (
+    <View style={styles.body}>
+      <View style={styles.cardBig}>
+        <Text style={styles.emoji}>{typeToEmoji(card.type)}</Text>
+        <Text style={styles.translationBig}>{card.translation}</Text>
+        <Text style={styles.translit}>{card.transliteration}</Text>
+        <TouchableOpacity onPress={() => speakArabic(card.arabic)} style={styles.soundBtn}>
+          <Text style={{ fontSize: 26 }}>🔊</Text>
+        </TouchableOpacity>
+      </View>
 
-  // Stage 2: translate -> answer correctness
-  const handleAnswer = (knew: boolean) => {
-    Haptics.impactAsync(knew ? Haptics.ImpactFeedbackStyle.Light : Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-    if (knew) {
-      playCorrect();
-      // Move to pronunciation stage on correct answer
-      setStage('pronounce');
-      resetPronunciation();
-    } else {
-      playWrong();
-      // Wrong: skip pronunciation, advance to next card
-      goToNextCard(false);
-    }
-  };
+      <Text style={styles.buildHint}>{uz.flashcards.buildHint}</Text>
 
-  // Stage 3: pronunciation
-  const onMicPressIn = async () => {
-    if (!voiceAvailable) {
-      setVoiceErr(uz.flashcards.micUnavailable);
-      return;
-    }
-    resetPronunciation();
+      {status === 'correct' ? (
+        <View style={styles.fullWordBox}>
+          <ArabicText text={card.arabic} size="xl" align="center" />
+          <Text style={styles.correctBadge}>✓ {uz.flashcards.correct}</Text>
+        </View>
+      ) : (
+        <Animated.View style={[styles.slotsRow, { transform: [{ translateX: shakeAnim }] }]}>
+          {slots.map((slotVal, i) => {
+            const ch = slotVal !== null ? pool[slotVal].ch : '';
+            return (
+              <TouchableOpacity
+                key={i}
+                style={[
+                  styles.slot,
+                  slotVal !== null && styles.slotFilled,
+                  status === 'wrong' && styles.slotWrong,
+                ]}
+                onPress={() => onTapSlot(i)}
+                activeOpacity={0.7}
+              >
+                <Text style={styles.slotText}>{ch}</Text>
+              </TouchableOpacity>
+            );
+          })}
+        </Animated.View>
+      )}
+
+      <View style={styles.bank}>
+        {pool.map((tok) => {
+          const used = usedIds.has(tok.id);
+          return (
+            <TouchableOpacity
+              key={tok.id}
+              style={[styles.bankBtn, used && styles.bankBtnUsed]}
+              onPress={() => onTapLetter(tok.id)}
+              disabled={used || status !== 'idle'}
+              activeOpacity={0.7}
+            >
+              <Text style={[styles.bankText, used && styles.bankTextUsed]}>{used ? '' : tok.ch}</Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
+
+// ===========================================================================
+// PRONOUNCE
+// ===========================================================================
+function PronouncePhase({ card, onCorrect, onSkip }: {
+  card: Vocabulary; onCorrect: (firstTry: boolean) => void; onSkip: () => void;
+}) {
+  const [recording, setRecording] = useState(false);
+  const [recognised, setRecognised] = useState('');
+  const [status, setStatus] = useState<'idle' | 'wrong' | 'correct'>('idle');
+  const [attempts, setAttempts] = useState(0);
+  const [voiceErr, setVoiceErr] = useState<string | null>(null);
+  const voiceAvailable = useRef(isVoiceAvailable()).current;
+  const micScale = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => { speakArabic(card.arabic); }, [card.arabic]);
+
+  const reset = () => { setRecognised(''); setStatus('idle'); setVoiceErr(null); };
+
+  const onMicIn = async () => {
+    if (!voiceAvailable) { setVoiceErr(uz.flashcards.micUnavailable); return; }
+    if (status === 'correct') return;
+    reset();
     setRecording(true);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     Animated.spring(micScale, { toValue: 1.2, useNativeDriver: true }).start();
@@ -165,18 +447,22 @@ export function FlashcardsScreen({ navigation, route }: any) {
       onResult: (text) => {
         setRecognised(text);
         const matched = pronunciationMatches(text, card.arabic);
-        setPronOk(matched);
         if (matched) {
+          setStatus('correct');
           playCorrect();
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+          setTimeout(() => onCorrect(attempts === 0), 1200);
         } else {
+          setStatus('wrong');
+          setAttempts((a) => a + 1);
           playWrong();
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
         }
       },
       onPartial: (text) => setRecognised(text),
       onError: (err) => {
-        setVoiceErr(err === 'unavailable' ? uz.flashcards.micUnavailable : err);
+        setVoiceErr(err === 'unavailable' ? uz.flashcards.micUnavailable :
+                    err === 'permission-denied' ? uz.flashcards.micPermissionDenied : err);
         setRecording(false);
         Animated.spring(micScale, { toValue: 1, useNativeDriver: true }).start();
       },
@@ -191,224 +477,204 @@ export function FlashcardsScreen({ navigation, route }: any) {
     }
   };
 
-  const onMicPressOut = async () => {
+  const onMicOut = async () => {
     if (!recording) return;
     await stopVoiceRecognition();
     setRecording(false);
     Animated.spring(micScale, { toValue: 1, useNativeDriver: true }).start();
   };
 
-  const frontInterpolate = flipAnim.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '180deg'] });
-  const backInterpolate = flipAnim.interpolate({ inputRange: [0, 1], outputRange: ['180deg', '360deg'] });
-
-  const stageLabel =
-    stage === 'listen' ? `1. ${uz.flashcards.stage1}` :
-    stage === 'translate' ? `2. ${uz.flashcards.stage2}` :
-    `3. ${uz.flashcards.stage3}`;
-
   return (
-    <SafeAreaView style={styles.safe}>
-      <View style={styles.header}>
-        <TouchableOpacity onPress={() => navigation.goBack()}>
-          <Text style={styles.closeBtn}>✕</Text>
+    <View style={styles.body}>
+      <View style={styles.cardBig}>
+        <Text style={styles.emoji}>{typeToEmoji(card.type)}</Text>
+        <ArabicText text={card.arabic} size="xl" align="center" />
+        <Text style={styles.translit}>{card.transliteration}</Text>
+        <TouchableOpacity onPress={() => speakArabic(card.arabic, { slow: true })} style={styles.soundBtn}>
+          <Text style={{ fontSize: 26 }}>🔊</Text>
         </TouchableOpacity>
-        <Text style={styles.counter}>{uz.flashcards.progress} {index + 1} {uz.flashcards.of} {cards.length}</Text>
-        <View style={{ width: 30 }} />
       </View>
 
-      <View style={styles.progressWrap}>
-        <ProgressBar value={(index + 1) / cards.length} />
-        <Text style={styles.stageLabel}>{stageLabel}</Text>
+      <View style={styles.pronStatus}>
+        {recording ? <Text style={styles.listening}>{uz.flashcards.listening}</Text> :
+         recognised ? (
+           <>
+             <Text style={styles.smallLabel}>{uz.flashcards.youSaid}</Text>
+             <Text style={styles.recognisedText}>{recognised}</Text>
+           </>
+         ) : null}
+        {status === 'correct' && <Text style={styles.pronOk}>✓ {uz.flashcards.correct}</Text>}
+        {status === 'wrong' && <Text style={styles.pronWrong}>✕ {uz.flashcards.wrong} — {uz.flashcards.tryAgain}</Text>}
+        {voiceErr && <Text style={styles.errSmall}>{voiceErr}</Text>}
       </View>
 
-      {stage !== 'pronounce' ? (
-        <TouchableOpacity activeOpacity={0.95} onPress={flip} style={styles.cardWrapper}>
-          <Animated.View style={[styles.card, styles.cardFront, { transform: [{ rotateY: frontInterpolate }] }]}>
-            <Text style={styles.cardLabel}>{uz.vocabulary.arabic}</Text>
-            <ArabicText text={card.arabic} size="xl" align="center" />
-            <Text style={styles.cardHint}>👆 {uz.flashcards.flip}</Text>
-            <TouchableOpacity onPress={() => speakArabic(card.arabic)} style={styles.soundBtn}>
-              <Text style={{ fontSize: 24 }}>🔊</Text>
-            </TouchableOpacity>
+      <View style={styles.micWrap}>
+        <Pressable
+          onPressIn={onMicIn}
+          onPressOut={onMicOut}
+          disabled={!voiceAvailable || status === 'correct'}
+          style={({ pressed }) => [
+            styles.micBtnWrap,
+            (!voiceAvailable || status === 'correct') && { opacity: 0.4 },
+          ]}
+        >
+          <Animated.View style={[
+            styles.micBtn,
+            recording && styles.micBtnRecording,
+            status === 'correct' && styles.micBtnCorrect,
+            { transform: [{ scale: micScale }] },
+          ]}>
+            <Text style={styles.micIcon}>🎙️</Text>
           </Animated.View>
-          <Animated.View style={[styles.card, styles.cardBack, { transform: [{ rotateY: backInterpolate }] }]}>
-            <Text style={styles.cardLabel}>{uz.vocabulary.translation}</Text>
-            <Text style={styles.translation}>{card.translation}</Text>
-            <Text style={styles.translit}>{card.transliteration}</Text>
-            {card.arabicPlural ? (
-              <Text style={styles.extraInfo}>Ko'plik: {card.arabicPlural}</Text>
-            ) : null}
-          </Animated.View>
-        </TouchableOpacity>
-      ) : (
-        <View style={styles.cardWrapper}>
-          <View style={[styles.card, styles.cardFront, styles.pronounceCard]}>
-            <Text style={styles.cardLabel}>{uz.flashcards.pronounceWord}</Text>
-            <ArabicText text={card.arabic} size="xl" align="center" />
-            <TouchableOpacity onPress={() => speakArabic(card.arabic, { slow: true })} style={styles.soundBtn}>
-              <Text style={{ fontSize: 24 }}>🔊</Text>
-            </TouchableOpacity>
-
-            <View style={styles.pronStatus}>
-              {recording ? (
-                <Text style={styles.listening}>{uz.flashcards.listening}</Text>
-              ) : recognised ? (
-                <>
-                  <Text style={styles.cardLabel}>{uz.flashcards.youSaid}</Text>
-                  <Text style={styles.recognisedText}>{recognised}</Text>
-                </>
-              ) : null}
-              {pronOk === true && <Text style={styles.pronOk}>✓ {uz.flashcards.pronunciationOk}</Text>}
-              {pronOk === false && <Text style={styles.pronWrong}>✕ {uz.flashcards.pronunciationWrong}</Text>}
-              {voiceErr && <Text style={styles.errSmall}>{voiceErr}</Text>}
-            </View>
-          </View>
-        </View>
-      )}
-
-      {stage === 'listen' && (
-        <View style={styles.actions}>
-          <Button
-            title={uz.flashcards.next + ' →'}
-            onPress={() => { stopSpeech(); setStage('translate'); flipAnim.setValue(0); setFlipped(false); }}
-            style={{ flex: 1 }}
-          />
-        </View>
-      )}
-
-      {stage === 'translate' && (
-        <View style={styles.actions}>
-          <TouchableOpacity style={[styles.actionBtn, styles.btnRed]} onPress={() => handleAnswer(false)}>
-            <Text style={styles.actionEmoji}>✕</Text>
-            <Text style={styles.actionLabel}>{uz.flashcards.didntKnow}</Text>
-          </TouchableOpacity>
-          <TouchableOpacity style={[styles.actionBtn, styles.btnGreen]} onPress={() => handleAnswer(true)}>
-            <Text style={styles.actionEmoji}>✓</Text>
-            <Text style={styles.actionLabel}>{uz.flashcards.knewIt}</Text>
-          </TouchableOpacity>
-        </View>
-      )}
-
-      {stage === 'pronounce' && (
-        <View style={styles.pronActions}>
-          <Pressable
-            onPressIn={onMicPressIn}
-            onPressOut={onMicPressOut}
-            disabled={!voiceAvailable}
-            style={({ pressed }) => [
-              styles.micBtnWrap,
-              !voiceAvailable && { opacity: 0.4 },
-            ]}
-          >
-            <Animated.View
-              style={[
-                styles.micBtn,
-                recording && styles.micBtnRecording,
-                { transform: [{ scale: micScale }] },
-              ]}
-            >
-              <Text style={styles.micIcon}>🎙️</Text>
-            </Animated.View>
-          </Pressable>
-          <Text style={styles.holdHint}>{recording ? uz.flashcards.listening : uz.flashcards.holdToSpeak}</Text>
-          <View style={styles.pronButtonsRow}>
-            {!voiceAvailable && (
-              <Button
-                title={uz.flashcards.skipPronunciation + ' →'}
-                variant="outline"
-                onPress={() => goToNextCard(true)}
-                style={{ flex: 1 }}
-              />
-            )}
-            {voiceAvailable && pronOk === false && (
-              <Button
-                title={uz.flashcards.tryAgain}
-                variant="outline"
-                onPress={resetPronunciation}
-                style={{ flex: 1 }}
-              />
-            )}
-            {voiceAvailable && pronOk === true && (
-              <Button
-                title={uz.flashcards.next + ' →'}
-                onPress={() => goToNextCard(true)}
-                style={{ flex: 1 }}
-              />
-            )}
-          </View>
-        </View>
-      )}
-    </SafeAreaView>
+        </Pressable>
+        <Text style={styles.holdHint}>{recording ? uz.flashcards.listening : uz.flashcards.holdToSpeak}</Text>
+        {!voiceAvailable && (
+          <Button title={uz.flashcards.skip + ' →'} variant="outline" onPress={onSkip} style={{ marginTop: spacing.md, alignSelf: 'stretch' }} />
+        )}
+      </View>
+    </View>
   );
 }
 
+// ===========================================================================
+// DONE
+// ===========================================================================
+function DonePhase({ total, buildCorrect, pronounceCorrect, onRestart, onBack }: {
+  total: number; buildCorrect: number; pronounceCorrect: number;
+  onRestart: () => void; onBack: () => void;
+}) {
+  return (
+    <View style={styles.centerBody}>
+      <Text style={styles.bigEmoji}>🏆</Text>
+      <Text style={styles.excellent}>{uz.flashcards.excellent}</Text>
+      <Text style={styles.completedDesc}>{uz.flashcards.completed}</Text>
+
+      <View style={styles.statBox}>
+        <Text style={styles.statLabel}>{uz.flashcards.buildAccuracy}</Text>
+        <Text style={styles.statValue}>{buildCorrect} / {total}</Text>
+      </View>
+      <View style={styles.statBox}>
+        <Text style={styles.statLabel}>{uz.flashcards.pronounceAccuracy}</Text>
+        <Text style={styles.statValue}>{pronounceCorrect} / {total}</Text>
+      </View>
+
+      <Button title={uz.flashcards.restart} onPress={onRestart} style={{ marginTop: spacing.lg, alignSelf: 'stretch' }} />
+      <Button title={uz.flashcards.backToLessons} variant="outline" onPress={onBack} style={{ marginTop: spacing.md, alignSelf: 'stretch' }} />
+    </View>
+  );
+}
+
+// ===========================================================================
+// STYLES
+// ===========================================================================
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: colors.background },
   header: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: spacing.lg },
   closeBtn: { fontSize: 22, color: colors.textSecondary, width: 30 },
-  counter: { fontSize: 14, color: colors.textSecondary, fontWeight: '600' },
+  phaseLabel: { fontSize: 13, color: colors.primary, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 },
+  counter: { fontSize: 13, color: colors.textSecondary, fontWeight: '600', minWidth: 50, textAlign: 'right' },
   progressWrap: { paddingHorizontal: spacing.lg },
-  stageLabel: { marginTop: spacing.sm, fontSize: 12, color: colors.primary, fontWeight: '700', textTransform: 'uppercase', letterSpacing: 1 },
-  cardWrapper: { flex: 1, margin: spacing.lg, alignItems: 'center', justifyContent: 'center' },
-  card: {
-    position: 'absolute',
-    width: '100%',
-    minHeight: 320,
-    backgroundColor: colors.card,
+
+  body: { flex: 1, padding: spacing.lg },
+  centerBody: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: spacing.xl },
+
+  cardBig: {
+    backgroundColor: colors.arabicBg,
     borderRadius: radius.xl,
     padding: spacing.xl,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 2,
     borderColor: colors.primary,
-    backfaceVisibility: 'hidden',
+    minHeight: 240,
   },
-  pronounceCard: { position: 'relative' },
-  cardFront: { backgroundColor: colors.arabicBg },
-  cardBack: { backgroundColor: '#fff' },
-  cardLabel: { fontSize: 11, color: colors.primary, textTransform: 'uppercase', letterSpacing: 1, fontWeight: '700', marginBottom: spacing.sm },
-  cardHint: { fontSize: 12, color: colors.textMuted, position: 'absolute', bottom: spacing.lg },
-  soundBtn: { position: 'absolute', top: spacing.lg, right: spacing.lg, padding: spacing.sm },
-  translation: { fontSize: 28, fontWeight: '700', color: colors.text, textAlign: 'center' },
+  emoji: { fontSize: 48, marginBottom: spacing.sm },
+  bigEmoji: { fontSize: 90 },
   translit: { fontSize: 16, color: colors.textSecondary, fontStyle: 'italic', marginTop: spacing.sm },
+  translation: { fontSize: 22, fontWeight: '700', color: colors.text, textAlign: 'center', marginTop: spacing.md },
+  translationBig: { fontSize: 28, fontWeight: '700', color: colors.text, textAlign: 'center', marginTop: spacing.sm },
   extraInfo: { fontSize: 14, color: colors.textMuted, marginTop: spacing.md, textAlign: 'center' },
-  actions: { flexDirection: 'row', gap: spacing.md, padding: spacing.lg },
-  actionBtn: { flex: 1, padding: spacing.lg, borderRadius: radius.lg, alignItems: 'center' },
-  btnRed: { backgroundColor: '#ffebee', borderWidth: 2, borderColor: colors.error },
-  btnGreen: { backgroundColor: '#e8f5e9', borderWidth: 2, borderColor: colors.success },
-  actionEmoji: { fontSize: 32, marginBottom: spacing.xs },
-  actionLabel: { fontSize: 13, fontWeight: '700', color: colors.text },
-  finishedContainer: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: spacing.xl },
-  finishedEmoji: { fontSize: 80 },
-  finishedTitle: { fontSize: 28, fontWeight: '700', marginTop: spacing.lg, color: colors.text },
-  finishedDesc: { fontSize: 14, color: colors.textSecondary, textAlign: 'center', marginTop: spacing.sm },
-  finishedStats: { fontSize: 32, fontWeight: '700', color: colors.primary, marginTop: spacing.lg },
-  errorText: { textAlign: 'center', padding: spacing.lg, color: colors.textSecondary },
+  soundBtn: { position: 'absolute', top: spacing.md, right: spacing.md, padding: spacing.sm },
 
-  // Pronunciation stage
-  pronActions: { padding: spacing.lg, alignItems: 'center' },
-  micBtnWrap: { alignItems: 'center', justifyContent: 'center' },
-  micBtn: {
-    width: 92,
-    height: 92,
-    borderRadius: 46,
+  navRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: spacing.xl },
+  navBtn: {
+    width: 56, height: 56, borderRadius: 28,
     backgroundColor: colors.primary,
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: colors.primary,
-    shadowOpacity: 0.4,
-    shadowRadius: 12,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 6,
+    alignItems: 'center', justifyContent: 'center',
   },
-  micBtnRecording: { backgroundColor: colors.error },
-  micIcon: { fontSize: 42 },
-  holdHint: { marginTop: spacing.md, fontSize: 13, color: colors.textSecondary, fontWeight: '600' },
-  pronButtonsRow: { flexDirection: 'row', gap: spacing.md, marginTop: spacing.lg, width: '100%' },
-  pronStatus: { marginTop: spacing.lg, alignItems: 'center' },
+  navBtnDisabled: { backgroundColor: colors.border },
+  navIcon: { fontSize: 28, color: '#fff', fontWeight: '700' },
+  navHint: { flex: 1, textAlign: 'center', color: colors.textSecondary, fontSize: 13, fontWeight: '600' },
+
+  // GoodJob / Done
+  goodJob: { fontSize: 30, fontWeight: '700', color: colors.text, marginTop: spacing.md },
+  goodJobDesc: { fontSize: 16, color: colors.textSecondary, marginTop: spacing.sm },
+  ready: { fontSize: 14, color: colors.textMuted, marginTop: spacing.lg, textAlign: 'center' },
+  excellent: { fontSize: 32, fontWeight: '700', color: colors.primary, marginTop: spacing.md },
+  completedDesc: { fontSize: 14, color: colors.textSecondary, marginTop: spacing.sm },
+  statBox: {
+    backgroundColor: colors.card, borderRadius: radius.lg, padding: spacing.lg,
+    marginTop: spacing.md, alignItems: 'center', alignSelf: 'stretch',
+    borderWidth: 1, borderColor: colors.border,
+  },
+  statLabel: { fontSize: 12, color: colors.textSecondary, textTransform: 'uppercase', letterSpacing: 1, fontWeight: '700' },
+  statValue: { fontSize: 26, fontWeight: '700', color: colors.text, marginTop: spacing.xs },
+
+  // BUILD
+  buildHint: { fontSize: 13, color: colors.textSecondary, textAlign: 'center', marginTop: spacing.lg },
+  slotsRow: {
+    flexDirection: 'row-reverse', // RTL: first slot on the right
+    justifyContent: 'center',
+    flexWrap: 'wrap',
+    marginTop: spacing.md,
+    gap: spacing.sm,
+  },
+  slot: {
+    width: 46, height: 56, borderRadius: radius.md,
+    backgroundColor: colors.card, borderWidth: 2, borderColor: colors.border,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  slotFilled: { borderColor: colors.primary, backgroundColor: colors.arabicBg },
+  slotWrong: { borderColor: colors.error, backgroundColor: '#ffebee' },
+  slotText: { fontSize: 26, color: colors.text },
+  fullWordBox: {
+    backgroundColor: colors.arabicBg, borderRadius: radius.lg,
+    padding: spacing.lg, marginTop: spacing.md, alignItems: 'center',
+    borderWidth: 2, borderColor: colors.success,
+  },
+  correctBadge: { marginTop: spacing.sm, color: colors.success, fontSize: 16, fontWeight: '700' },
+  bank: {
+    flexDirection: 'row-reverse', justifyContent: 'center', flexWrap: 'wrap',
+    marginTop: spacing.xl, gap: spacing.sm,
+  },
+  bankBtn: {
+    width: 52, height: 60, borderRadius: radius.md,
+    backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center',
+    shadowColor: colors.primary, shadowOpacity: 0.25, shadowRadius: 4, shadowOffset: { width: 0, height: 2 }, elevation: 2,
+  },
+  bankBtnUsed: { backgroundColor: 'transparent', shadowOpacity: 0, elevation: 0, borderWidth: 2, borderColor: colors.border, borderStyle: 'dashed' },
+  bankText: { fontSize: 28, color: '#fff', fontWeight: '600' },
+  bankTextUsed: { color: 'transparent' },
+
+  // PRONOUNCE
+  pronStatus: { alignItems: 'center', marginTop: spacing.lg, minHeight: 60 },
+  smallLabel: { fontSize: 11, color: colors.primary, textTransform: 'uppercase', letterSpacing: 1, fontWeight: '700' },
   listening: { fontSize: 14, color: colors.primary, fontWeight: '700' },
   recognisedText: { fontSize: 22, color: colors.text, marginTop: spacing.xs, textAlign: 'center' },
-  pronOk: { fontSize: 16, fontWeight: '700', color: colors.success, marginTop: spacing.sm },
-  pronWrong: { fontSize: 16, fontWeight: '700', color: colors.error, marginTop: spacing.sm },
+  pronOk: { fontSize: 18, fontWeight: '700', color: colors.success, marginTop: spacing.sm },
+  pronWrong: { fontSize: 14, fontWeight: '700', color: colors.error, marginTop: spacing.sm, textAlign: 'center' },
   errSmall: { fontSize: 12, color: colors.error, marginTop: spacing.sm, textAlign: 'center' },
+  micWrap: { alignItems: 'center', marginTop: spacing.lg },
+  micBtnWrap: { alignItems: 'center', justifyContent: 'center' },
+  micBtn: {
+    width: 96, height: 96, borderRadius: 48,
+    backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center',
+    shadowColor: colors.primary, shadowOpacity: 0.4, shadowRadius: 12, shadowOffset: { width: 0, height: 4 }, elevation: 6,
+  },
+  micBtnRecording: { backgroundColor: colors.error },
+  micBtnCorrect: { backgroundColor: colors.success },
+  micIcon: { fontSize: 44 },
+  holdHint: { marginTop: spacing.md, fontSize: 13, color: colors.textSecondary, fontWeight: '600' },
+
+  errorText: { textAlign: 'center', padding: spacing.lg, color: colors.textSecondary },
 });
