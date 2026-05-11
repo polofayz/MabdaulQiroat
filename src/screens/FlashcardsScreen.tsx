@@ -20,7 +20,7 @@ import {
   pronunciationMatches,
 } from '../utils/voice';
 
-type Phase = 'learn' | 'goodjob' | 'build' | 'pronounce' | 'done';
+type Phase = 'learn' | 'goodjob' | 'choose' | 'build' | 'pronounce' | 'done';
 
 // ---- Arabic helpers ----
 const ARABIC_DIACRITICS = /[ً-ٰٟـ]/g;
@@ -86,6 +86,9 @@ export function FlashcardsScreen({ navigation, route }: any) {
   const [phase, setPhase] = useState<Phase>('learn');
   // LEARN
   const [learnIndex, setLearnIndex] = useState(0);
+  // CHOOSE
+  const [chooseIndex, setChooseIndex] = useState(0);
+  const [chooseCorrect, setChooseCorrect] = useState(0);
   // BUILD
   const [buildIndex, setBuildIndex] = useState(0);
   const [buildCorrect, setBuildCorrect] = useState(0);
@@ -141,6 +144,11 @@ export function FlashcardsScreen({ navigation, route }: any) {
       progressText = '';
       phaseLabel = '';
       break;
+    case 'choose':
+      progressValue = (chooseIndex + 1) / cards.length;
+      progressText = `${chooseIndex + 1} / ${cards.length}`;
+      phaseLabel = uz.flashcards.phaseChoose;
+      break;
     case 'build':
       progressValue = (buildIndex + 1) / cards.length;
       progressText = `${buildIndex + 1} / ${cards.length}`;
@@ -188,8 +196,21 @@ export function FlashcardsScreen({ navigation, route }: any) {
       {phase === 'goodjob' && (
         <GoodJobPhase
           count={cards.length}
-          onStart={() => { setBuildIndex(0); setBuildCorrect(0); setPhase('build'); }}
+          onStart={() => { setChooseIndex(0); setChooseCorrect(0); setPhase('choose'); }}
           onReLearn={() => { setLearnIndex(0); setPhase('learn'); }}
+        />
+      )}
+
+      {phase === 'choose' && (
+        <ChoosePhase
+          key={`choose-${chooseIndex}`}
+          card={cards[chooseIndex]}
+          allCards={cards}
+          onCorrect={(firstTry) => {
+            if (firstTry) setChooseCorrect((c) => c + 1);
+            if (chooseIndex < cards.length - 1) setChooseIndex(chooseIndex + 1);
+            else { setBuildIndex(0); setBuildCorrect(0); setPhase('build'); }
+          }}
         />
       )}
 
@@ -225,11 +246,12 @@ export function FlashcardsScreen({ navigation, route }: any) {
       {phase === 'done' && (
         <DonePhase
           total={cards.length}
+          chooseCorrect={chooseCorrect}
           buildCorrect={buildCorrect}
           pronounceCorrect={pronounceCorrect}
           onRestart={() => {
-            setLearnIndex(0); setBuildIndex(0); setPronounceIndex(0);
-            setBuildCorrect(0); setPronounceCorrect(0);
+            setLearnIndex(0); setChooseIndex(0); setBuildIndex(0); setPronounceIndex(0);
+            setChooseCorrect(0); setBuildCorrect(0); setPronounceCorrect(0);
             setPhase('learn');
           }}
           onBack={() => navigation.goBack()}
@@ -294,6 +316,84 @@ function GoodJobPhase({ count, onStart, onReLearn }: {
 }
 
 // ===========================================================================
+// CHOOSE — выбрать перевод из 4 вариантов
+// ===========================================================================
+function ChoosePhase({ card, allCards, onCorrect }: {
+  card: Vocabulary; allCards: Vocabulary[]; onCorrect: (firstTry: boolean) => void;
+}) {
+  const options = useMemo(() => {
+    const others = allCards.filter((c) => c.id !== card.id && c.translation && c.translation !== card.translation);
+    const wrongs = shuffle(others).slice(0, 3).map((c) => c.translation);
+    while (wrongs.length < 3) wrongs.push('—');
+    return shuffle([card.translation, ...wrongs]);
+  }, [card.id]);
+
+  const [picked, setPicked] = useState<string | null>(null);
+  const [status, setStatus] = useState<'idle' | 'correct' | 'wrong'>('idle');
+  const [attempts, setAttempts] = useState(0);
+
+  useEffect(() => { speakArabic(card.arabic); }, [card.arabic]);
+
+  const onPick = (opt: string) => {
+    if (status === 'correct') return;
+    if (status === 'wrong') return; // brief lock during reset
+    setPicked(opt);
+    if (opt === card.translation) {
+      setStatus('correct');
+      playCorrect();
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      setTimeout(() => onCorrect(attempts === 0), 900);
+    } else {
+      setStatus('wrong');
+      setAttempts((a) => a + 1);
+      playWrong();
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+      setTimeout(() => { setPicked(null); setStatus('idle'); }, 700);
+    }
+  };
+
+  return (
+    <View style={styles.body}>
+      <View style={styles.cardBig}>
+        <Text style={styles.emoji}>{typeToEmoji(card.type)}</Text>
+        <ArabicText text={card.arabic} size="xl" align="center" />
+        <TouchableOpacity onPress={() => speakArabic(card.arabic)} style={styles.soundBtn}>
+          <Text style={{ fontSize: 26 }}>🔊</Text>
+        </TouchableOpacity>
+      </View>
+
+      <Text style={styles.buildHint}>{uz.flashcards.chooseHint}</Text>
+
+      <View style={styles.optionsCol}>
+        {options.map((opt, i) => {
+          const isPicked = opt === picked;
+          const showCorrect = isPicked && status === 'correct';
+          const showWrong = isPicked && status === 'wrong';
+          return (
+            <TouchableOpacity
+              key={`${opt}-${i}`}
+              style={[
+                styles.optionBtn,
+                showCorrect && styles.optionCorrect,
+                showWrong && styles.optionWrong,
+              ]}
+              onPress={() => onPick(opt)}
+              disabled={status !== 'idle'}
+              activeOpacity={0.75}
+            >
+              <Text style={[
+                styles.optionText,
+                (showCorrect || showWrong) && { color: '#fff' },
+              ]}>{opt}</Text>
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+    </View>
+  );
+}
+
+// ===========================================================================
 // BUILD — собрать слово из перемешанных букв
 // ===========================================================================
 function BuildPhase({ card, onCorrect }: {
@@ -307,9 +407,6 @@ function BuildPhase({ card, onCorrect }: {
   const [status, setStatus] = useState<'idle' | 'wrong' | 'correct'>('idle');
   const [attempts, setAttempts] = useState(0);
   const shakeAnim = useRef(new Animated.Value(0)).current;
-
-  // Speak target word once on mount
-  useEffect(() => { speakArabic(card.arabic); }, [card.arabic]);
 
   const usedIds = new Set(slots.filter((x): x is number => x !== null));
 
@@ -329,7 +426,9 @@ function BuildPhase({ card, onCorrect }: {
         setStatus('correct');
         playCorrect();
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-        setTimeout(() => onCorrect(attempts === 0), 1300);
+        // Reveal full word audibly only after success.
+        setTimeout(() => speakArabic(card.arabic), 400);
+        setTimeout(() => onCorrect(attempts === 0), 1500);
       } else {
         setStatus('wrong');
         setAttempts((a) => a + 1);
@@ -363,10 +462,6 @@ function BuildPhase({ card, onCorrect }: {
       <View style={styles.cardBig}>
         <Text style={styles.emoji}>{typeToEmoji(card.type)}</Text>
         <Text style={styles.translationBig}>{card.translation}</Text>
-        <Text style={styles.translit}>{card.transliteration}</Text>
-        <TouchableOpacity onPress={() => speakArabic(card.arabic)} style={styles.soundBtn}>
-          <Text style={{ fontSize: 26 }}>🔊</Text>
-        </TouchableOpacity>
       </View>
 
       <Text style={styles.buildHint}>{uz.flashcards.buildHint}</Text>
@@ -539,8 +634,8 @@ function PronouncePhase({ card, onCorrect, onSkip }: {
 // ===========================================================================
 // DONE
 // ===========================================================================
-function DonePhase({ total, buildCorrect, pronounceCorrect, onRestart, onBack }: {
-  total: number; buildCorrect: number; pronounceCorrect: number;
+function DonePhase({ total, chooseCorrect, buildCorrect, pronounceCorrect, onRestart, onBack }: {
+  total: number; chooseCorrect: number; buildCorrect: number; pronounceCorrect: number;
   onRestart: () => void; onBack: () => void;
 }) {
   return (
@@ -549,6 +644,10 @@ function DonePhase({ total, buildCorrect, pronounceCorrect, onRestart, onBack }:
       <Text style={styles.excellent}>{uz.flashcards.excellent}</Text>
       <Text style={styles.completedDesc}>{uz.flashcards.completed}</Text>
 
+      <View style={styles.statBox}>
+        <Text style={styles.statLabel}>{uz.flashcards.chooseAccuracy}</Text>
+        <Text style={styles.statValue}>{chooseCorrect} / {total}</Text>
+      </View>
       <View style={styles.statBox}>
         <Text style={styles.statLabel}>{uz.flashcards.buildAccuracy}</Text>
         <Text style={styles.statValue}>{buildCorrect} / {total}</Text>
@@ -619,6 +718,21 @@ const styles = StyleSheet.create({
   },
   statLabel: { fontSize: 12, color: colors.textSecondary, textTransform: 'uppercase', letterSpacing: 1, fontWeight: '700' },
   statValue: { fontSize: 26, fontWeight: '700', color: colors.text, marginTop: spacing.xs },
+
+  // CHOOSE
+  optionsCol: { marginTop: spacing.lg, gap: spacing.md },
+  optionBtn: {
+    backgroundColor: colors.card,
+    borderRadius: radius.lg,
+    paddingVertical: spacing.lg,
+    paddingHorizontal: spacing.lg,
+    borderWidth: 2,
+    borderColor: colors.border,
+    alignItems: 'center',
+  },
+  optionCorrect: { backgroundColor: colors.success, borderColor: colors.success },
+  optionWrong: { backgroundColor: colors.error, borderColor: colors.error },
+  optionText: { fontSize: 16, fontWeight: '600', color: colors.text, textAlign: 'center' },
 
   // BUILD
   buildHint: { fontSize: 13, color: colors.textSecondary, textAlign: 'center', marginTop: spacing.lg },

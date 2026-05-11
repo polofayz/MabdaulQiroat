@@ -3,7 +3,11 @@ import { useProgressStore } from '../store/progressStore';
 
 let bestArabicVoiceId: string | null | undefined;
 
-const PREFERRED_VOICE_HINTS = ['ar-sa', 'ar-eg', 'ar-ae', 'ar'];
+// Preference order: classical Saudi voices (Maged is the canonical iOS Fusha voice),
+// then any ar-SA, then ar-EG / ar-AE, then plain ar.
+const NAME_HINTS = ['maged', 'tarik', 'laila'];
+const LANG_HINTS = ['ar-sa', 'ar-eg', 'ar-ae', 'ar'];
+const QUALITY_ORDER = ['Premium', 'Enhanced', 'Default'];
 
 async function pickBestArabicVoice(): Promise<string | null> {
   if (bestArabicVoiceId !== undefined) return bestArabicVoiceId;
@@ -14,16 +18,31 @@ async function pickBestArabicVoice(): Promise<string | null> {
       bestArabicVoiceId = null;
       return null;
     }
-    const enhanced = arabic.filter((v: any) => v.quality === 'Enhanced' || v.quality === Speech.VoiceQuality?.Enhanced);
-    const pool = enhanced.length > 0 ? enhanced : arabic;
+
+    // Group by quality, pick the best non-empty bucket.
+    let pool: typeof arabic = [];
+    for (const q of QUALITY_ORDER) {
+      const bucket = arabic.filter((v: any) => v.quality === q);
+      if (bucket.length > 0) { pool = bucket; break; }
+    }
+    if (pool.length === 0) pool = arabic;
+
+    // Within the bucket, prefer voices by name/identifier hint, then by language.
+    const lower = (s?: string) => (s || '').toLowerCase();
     let chosen = pool[0];
-    for (const hint of PREFERRED_VOICE_HINTS) {
-      const found = pool.find((v) => (v.language || '').toLowerCase() === hint);
-      if (found) {
-        chosen = found;
-        break;
+
+    for (const hint of NAME_HINTS) {
+      const found = pool.find((v: any) =>
+        lower(v.name).includes(hint) || lower(v.identifier).includes(hint));
+      if (found) { chosen = found; break; }
+    }
+    if (chosen === pool[0]) {
+      for (const lh of LANG_HINTS) {
+        const found = pool.find((v) => lower(v.language) === lh);
+        if (found) { chosen = found; break; }
       }
     }
+
     bestArabicVoiceId = chosen.identifier || null;
     return bestArabicVoiceId;
   } catch {
@@ -42,8 +61,9 @@ export function speakArabic(text: string, opts: { slow?: boolean } = {}) {
     Speech.speak(text, {
       language: 'ar-SA',
       voice: voiceId || undefined,
-      rate: opts.slow ? 0.5 : Math.max(0.85, settings.speechRate),
-      pitch: 1.0,
+      // Slightly slower for classical recitation feel.
+      rate: opts.slow ? 0.45 : Math.min(settings.speechRate, 0.7),
+      pitch: 0.95,
       onError: (e) => console.warn('TTS error:', e),
     });
   };

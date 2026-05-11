@@ -88,6 +88,11 @@ export const uz = {
     startCheck: 'Tekshirishni boshlash',
     learnAgain: 'Yana o\'rganish',
 
+    // Phase: CHOOSE (multiple choice translation)
+    phaseChoose: 'Tarjimani toping',
+    chooseHint: 'To\'g\'ri tarjimani tanlang',
+    chooseAccuracy: 'To\'g\'ri tarjima',
+
     // Phase: BUILD (assemble word from letters)
     phaseBuild: 'So\'zni yig\'ing',
     buildHint: 'Harflarni tartib bilan bosing',
