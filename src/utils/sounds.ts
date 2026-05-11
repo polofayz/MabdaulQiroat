@@ -1,38 +1,41 @@
-import { Audio } from 'expo-av';
+import { createAudioPlayer, setAudioModeAsync, AudioPlayer } from 'expo-audio';
 import { useProgressStore } from '../store/progressStore';
 
-let correctSound: Audio.Sound | null = null;
-let wrongSound: Audio.Sound | null = null;
-let loading = false;
+let correctPlayer: AudioPlayer | null = null;
+let wrongPlayer: AudioPlayer | null = null;
+let modeConfigured = false;
 
-async function ensureLoaded() {
-  if (correctSound && wrongSound) return;
-  if (loading) return;
-  loading = true;
-  try {
-    await Audio.setAudioModeAsync({
-      playsInSilentModeIOS: true,
-      staysActiveInBackground: false,
-      shouldDuckAndroid: true,
-    });
-    const [c, w] = await Promise.all([
-      Audio.Sound.createAsync(require('../../assets/sounds/correct.wav'), { volume: 1.0 }),
-      Audio.Sound.createAsync(require('../../assets/sounds/wrong.wav'), { volume: 1.0 }),
-    ]);
-    correctSound = c.sound;
-    wrongSound = w.sound;
-  } catch (e) {
-    console.warn('Sound load error:', e);
-  } finally {
-    loading = false;
+function ensureLoaded() {
+  if (!modeConfigured) {
+    setAudioModeAsync({
+      playsInSilentMode: true,
+      shouldRouteThroughEarpiece: false,
+    }).catch(() => {});
+    modeConfigured = true;
+  }
+  if (!correctPlayer) {
+    try {
+      correctPlayer = createAudioPlayer(require('../../assets/sounds/correct.wav'));
+      correctPlayer.volume = 1.0;
+    } catch (e) {
+      console.warn('Failed to load correct sound:', e);
+    }
+  }
+  if (!wrongPlayer) {
+    try {
+      wrongPlayer = createAudioPlayer(require('../../assets/sounds/wrong.wav'));
+      wrongPlayer.volume = 1.0;
+    } catch (e) {
+      console.warn('Failed to load wrong sound:', e);
+    }
   }
 }
 
-async function play(sound: Audio.Sound | null) {
-  if (!sound) return;
+async function play(player: AudioPlayer | null) {
+  if (!player) return;
   try {
-    await sound.setPositionAsync(0);
-    await sound.playAsync();
+    await player.seekTo(0);
+    player.play();
   } catch (e) {
     console.warn('Sound play error:', e);
   }
@@ -40,21 +43,19 @@ async function play(sound: Audio.Sound | null) {
 
 export async function playCorrect() {
   if (!useProgressStore.getState().settings.soundEnabled) return;
-  await ensureLoaded();
-  await play(correctSound);
+  ensureLoaded();
+  await play(correctPlayer);
 }
 
 export async function playWrong() {
   if (!useProgressStore.getState().settings.soundEnabled) return;
-  await ensureLoaded();
-  await play(wrongSound);
+  ensureLoaded();
+  await play(wrongPlayer);
 }
 
-export async function unloadSounds() {
-  try {
-    await correctSound?.unloadAsync();
-    await wrongSound?.unloadAsync();
-  } catch {}
-  correctSound = null;
-  wrongSound = null;
+export function unloadSounds() {
+  try { correctPlayer?.release(); } catch {}
+  try { wrongPlayer?.release(); } catch {}
+  correctPlayer = null;
+  wrongPlayer = null;
 }

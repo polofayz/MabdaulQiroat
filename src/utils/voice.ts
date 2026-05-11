@@ -1,25 +1,31 @@
-// Optional speech-to-text. Requires a dev build — Expo Go won't load the native module.
-// We import lazily and guard every call so the screen still works (mic stage shows a hint).
+// Speech-to-text via expo-speech-recognition (Expo SDK 54+, New Architecture friendly).
+// Requires a dev-build for native module access; falls back gracefully in Expo Go.
 
-type VoiceModule = typeof import('@react-native-voice/voice').default;
+type SpeechModule = typeof import('expo-speech-recognition').ExpoSpeechRecognitionModule;
 
-let Voice: VoiceModule | null = null;
+let mod: SpeechModule | null = null;
 let loadAttempted = false;
 
-function load(): VoiceModule | null {
-  if (loadAttempted) return Voice;
+function load(): SpeechModule | null {
+  if (loadAttempted) return mod;
   loadAttempted = true;
   try {
-    Voice = require('@react-native-voice/voice').default;
+    mod = require('expo-speech-recognition').ExpoSpeechRecognitionModule;
   } catch (e) {
-    console.warn('Voice native module unavailable:', e);
-    Voice = null;
+    console.warn('Speech recognition native module unavailable:', e);
+    mod = null;
   }
-  return Voice;
+  return mod;
 }
 
 export function isVoiceAvailable(): boolean {
-  return !!load();
+  const m = load();
+  if (!m) return false;
+  try {
+    return m.isRecognitionAvailable();
+  } catch {
+    return false;
+  }
 }
 
 export type VoiceHandlers = {
@@ -29,56 +35,87 @@ export type VoiceHandlers = {
   onEnd?: () => void;
 };
 
-export async function startVoiceRecognition(locale: string, handlers: VoiceHandlers) {
-  const v = load();
-  if (!v) {
+type Subscription = { remove: () => void };
+let activeSubs: Subscription[] = [];
+
+function clearListeners() {
+  activeSubs.forEach((s) => { try { s.remove(); } catch {} });
+  activeSubs = [];
+}
+
+export async function startVoiceRecognition(locale: string, handlers: VoiceHandlers): Promise<boolean> {
+  const m = load();
+  if (!m) {
     handlers.onError('unavailable');
     return false;
   }
-  v.onSpeechResults = (e: any) => {
-    const arr: string[] = e?.value || [];
-    if (arr.length > 0) handlers.onResult(arr[0]);
-  };
-  v.onSpeechPartialResults = (e: any) => {
-    const arr: string[] = e?.value || [];
-    if (arr.length > 0 && handlers.onPartial) handlers.onPartial(arr[0]);
-  };
-  v.onSpeechError = (e: any) => {
-    handlers.onError(e?.error?.message || e?.error?.code || 'error');
-  };
-  v.onSpeechEnd = () => {
-    handlers.onEnd?.();
-  };
   try {
-    await v.start(locale);
+    const perm = await m.requestPermissionsAsync();
+    if (!perm.granted) {
+      handlers.onError('permission-denied');
+      return false;
+    }
+  } catch (e: any) {
+    handlers.onError(e?.message || 'permission failed');
+    return false;
+  }
+
+  clearListeners();
+
+  activeSubs.push(
+    (m as any).addListener('result', (e: any) => {
+      const text: string = e?.results?.[0]?.transcript || '';
+      if (!text) return;
+      if (e?.isFinal) {
+        handlers.onResult(text);
+      } else if (handlers.onPartial) {
+        handlers.onPartial(text);
+      }
+    })
+  );
+  activeSubs.push(
+    (m as any).addListener('error', (e: any) => {
+      handlers.onError(e?.error || e?.message || 'error');
+    })
+  );
+  activeSubs.push(
+    (m as any).addListener('end', () => {
+      handlers.onEnd?.();
+      clearListeners();
+    })
+  );
+
+  try {
+    m.start({
+      lang: locale,
+      interimResults: true,
+      continuous: false,
+      maxAlternatives: 1,
+      requiresOnDeviceRecognition: false,
+    });
     return true;
   } catch (e: any) {
     handlers.onError(e?.message || 'start failed');
+    clearListeners();
     return false;
   }
 }
 
 export async function stopVoiceRecognition() {
-  const v = load();
-  if (!v) return;
-  try {
-    await v.stop();
-  } catch {}
-  try {
-    v.removeAllListeners();
-  } catch {}
+  const m = load();
+  if (!m) return;
+  try { m.stop(); } catch {}
 }
 
 export async function cancelVoiceRecognition() {
-  const v = load();
-  if (!v) return;
-  try {
-    await v.cancel();
-  } catch {}
+  const m = load();
+  if (!m) return;
+  try { m.abort(); } catch {}
+  clearListeners();
 }
 
-// Normalise Arabic text for comparison: strip diacritics, tatweel, punctuation,
-// normalise alef/ya/ta-marbuta variants, lowercase, collapse whitespace.
+// ---- Arabic normalisation + fuzzy match ----
+
 const ARABIC_DIACRITICS = /[ً-ْٰـ]/g;
 const PUNCT = /[،؛؟٪-٭.,!?؛،"'`~()[\]{}<>:;\\/|_\-]/g;
 

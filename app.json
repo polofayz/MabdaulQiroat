@@ -38,11 +38,13 @@
     },
     "plugins": [
       [
-        "expo-av",
+        "expo-audio",
         {
           "microphonePermission": "Talaffuzni tekshirish uchun mikrofonga ruxsat kerak."
         }
-      ]
+      ],
+      "expo-asset",
+      "expo-speech-recognition"
     ],
     "owner": "qochqoriddin",
     "extra": {
