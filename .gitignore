@@ -35,3 +35,6 @@ ios/
 
 # Env
 .env*
+
+# Claude Code worktrees
+.claude/
